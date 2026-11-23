@@ -4,6 +4,15 @@ Formato: [Keep a Changelog](https://keepachangelog.com/es/1.1.0/). Versionado se
 
 ## [Sin publicar]
 
+### Cambiado
+
+- El CI del paquete (el job `Pest + PHPStan + Pint + audit`) deja de estar atado a
+  `ubuntu-latest`: usa la misma expresión de runner que el resto del ecosistema, así que
+  corre en la VM efímera del Xeon (`xeon-ci`) cuando la variable de repositorio
+  `RUNNER_CI` vale `xeon` y sigue yendo a `ubuntu-latest` de GitHub cuando no vale.
+  Volver atrás es borrar la variable, sin tocar el workflow. No cambia lo que exige a
+  quien instala el paquete.
+
 ### Seguridad
 
 - `filament/filament` (require-dev) con piso `^5.10` (antes `^5.0`): la suite del paquete se prueba contra la versión corregida de las cuatro advisories del 2026-10-08 (GHSA-6p72-cx74-63f5, GHSA-jpwg-8rw9-v3jj, GHSA-q2ph-j76w-c7qx y GHSA-9g92-9qj5-cqjc). No cambia lo que exige a quien lo instala: Filament sigue siendo opcional.
