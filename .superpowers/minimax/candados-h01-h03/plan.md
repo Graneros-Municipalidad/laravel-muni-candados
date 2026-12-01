@@ -5,8 +5,8 @@ Origen: auditoría `/home/cesar/Dev/reports/personal/auditoria-hefesto-hefesto-l
 (paquete gemelo de Hefesto; su línea 28 dice que el municipal tiene las mismas líneas). Es un **arreglo de
 seguridad de candados existentes**: no se agregan candados nuevos, no se toca H-04..H-12.
 
-Stack real (composer.json): PHP ^8.4, laravel/framework ^13, pestphp/pest ^4, filament/filament ^5.10 (dev,
-instalado v5.10.3), phpstan nivel 8 sin baseline (`phpstan.neon`, solo `src/`). Comandos del repo: `Makefile`.
+Stack real (composer.json): PHP ^8.4, laravel/framework ^13, pestphp/pest ^4, filament/filament ^5.10 (dev;
+`composer.lock` e instalado en el worktree: **v5.12.4**; el `vendor/` del checkout principal está viejo en 5.10.3, no usarlo de referencia), phpstan nivel 8 sin baseline (`phpstan.neon`, solo `src/`). Comandos del repo: `Makefile`.
 
 `S=/home/cesar/.claude/skills/minimax-con-arquitecto-claude/scripts` en todos los comandos de abajo.
 
@@ -18,15 +18,19 @@ Confirmado con lectura del código de este repo (no del gemelo):
 - `:82` `if (Gate::getPolicyFor($modelo) !== null) { continue; }`: basta que exista una policy, tenga o no los
   métodos de cada habilidad.
 - `:86` y `:130-139` `declaraSuPropioCanViewAny()`: basta sobreescribir `canViewAny()`.
-- Por qué es un hueco: `vendor/filament/filament/src/helpers.php:62` (`get_authorization_response`) solo consulta
-  la policy si `method_exists($policy, $accion)`; si no, y el panel no es estricto, termina en `Response::allow()`
-  (`helpers.php:94-96`). `Resources/Resource/Concerns/HasAuthorization.php:79-197` mapea cada página/acción a una
-  habilidad: `canViewAny→viewAny`, `canView→view`, `canCreate→create`, `canEdit→update`, `canDelete→delete`,
-  `canDeleteAny→deleteAny`, `canRestore→restore`, `canRestoreAny→restoreAny`, `canForceDelete→forceDelete`,
-  `canForceDeleteAny→forceDeleteAny`. Una policy con solo `viewAny()` (como la fixture «que cumple»
+- Por qué es un hueco (Filament v5.12.4): `vendor/filament/filament/src/helpers.php:62` (`get_authorization_response`)
+  solo consulta la policy si `method_exists($policy, $accion)`; si no, y el panel no es estricto, termina en
+  `Response::allow()` (`helpers.php:92`). Una policy con solo `viewAny()` (como la fixture «que cumple»
   `tests/Fixtures/App/Policies/PoliticaDeOtroModeloDePaquete.php:14`) deja editar y borrar a quien puede listar.
-- Con `->strictAuthorization()` en el panel (`Panel/Concerns/HasAuth.php:691-698`), Filament lanza
-  `LogicException` ante el método que falta (`helpers.php:66-77`): falla cerrado, es una salida legítima.
+- Qué sobreescritura del Resource respeta Filament 5.12 (`Resources/Resource/Concerns/HasAuthorization.php`):
+  `getCreate/Edit/ViewAuthorizationResponse()` pasan por `getAuthorizationResponseUsingMethodOverride()` (`:72-101`,
+  `:133-141`, `:183-186`), así que `canCreate()`, `canEdit()` y `canView()` sobreescritos SÍ se respetan;
+  `canViewAny()` gobierna el acceso vía `canAccess()`. Pero `getDelete/DeleteAny/ForceDelete/ForceDeleteAny/
+  Restore/RestoreAnyAuthorizationResponse()` (`:143-181`) van directo a `getAuthorizationResponse()`, y las
+  acciones las usan directo (`Resources/Pages/Page.php:454-464`): sobreescribir `canDelete()` NO protege borrar.
+- Salidas que fallan cerrado y son legítimas: `->strictAuthorization()` en el panel (`Panel/Concerns/HasAuth.php:715-722`;
+  Filament lanza `LogicException`, `helpers.php:66-77`) y `checkPolicyExistence(false)` en el Resource
+  (`$shouldCheckPolicyExistence = false`: va a `Gate::inspect()`, `helpers.php:41-57`, que deniega lo no definido).
 
 ### H-02 `src/Candados/SeedersSinCredencialesEnProduccion.php`
 - `:26` `SIEMBRA = 'Hash::make('` y `:56` (sin esa cadena el seeder se salta): no ve `User::factory()->create()`
@@ -85,30 +89,40 @@ Confirmado con lectura del código de este repo (no del gemelo):
   (nuevo), `tests/Fixtures/App/Models/ModeloConPapelera.php` (nuevo),
   `tests/Fixtures/App/Filament/Resources/ResourceConPolicyDeSoloLectura.php` (nuevo),
   `tests/Fixtures/App/Filament/Resources/ResourceConPapelera.php` (nuevo),
-  `tests/Fixtures/App/Filament/Resources/ResourceSinPolicyConTodosSusCanPropios.php` (nuevo),
+  `tests/Fixtures/App/Filament/Resources/ResourceSinPolicyConAutorizacionPropia.php` (nuevo),
+  `tests/Fixtures/App/Filament/Resources/ResourceConSoloCanDelete.php` (nuevo),
+  `tests/Fixtures/App/Filament/Resources/ResourceSinComprobarPolicy.php` (nuevo),
   `tests/Fixtures/App/Filament/Resources/ResourceSinPolicyConCanViewAnyPropio.php` (reemplazo: solo cambia el
   docblock; ahora es el caso que NO cumple).
 - Test: `tests/Candados/NingunResourceSinAutorizacionTest.php` (reemplazo completo, literal abajo).
 
 **Contrato del candado (lo que hay que implementar):**
-- Habilidades base, en este orden, con el método del Resource que la cubre a mano:
-  `viewAny→canViewAny`, `view→canView`, `create→canCreate`, `update→canEdit`, `delete→canDelete`,
-  `deleteAny→canDeleteAny`.
+- Habilidades base, en este orden, con los métodos del Resource que, sobreescritos, la cubren a mano (cualquiera
+  de la lista basta):
+  - `viewAny` → `canViewAny`, `getViewAnyAuthorizationResponse`
+  - `view` → `canView`, `getViewAuthorizationResponse`
+  - `create` → `canCreate`, `getCreateAuthorizationResponse`
+  - `update` → `canEdit`, `getEditAuthorizationResponse`
+  - `delete` → `getDeleteAuthorizationResponse` (**no** `canDelete`: Filament 5.12 no lo consulta)
+  - `deleteAny` → `getDeleteAnyAuthorizationResponse` (**no** `canDeleteAny`)
 - Si el modelo usa `Illuminate\Database\Eloquent\SoftDeletes` (`in_array(SoftDeletes::class, class_uses_recursive($modelo), true)`),
-  además: `restore→canRestore`, `restoreAny→canRestoreAny`, `forceDelete→canForceDelete`,
-  `forceDeleteAny→canForceDeleteAny`.
+  además: `restore` → `getRestoreAuthorizationResponse`, `restoreAny` → `getRestoreAnyAuthorizationResponse`,
+  `forceDelete` → `getForceDeleteAuthorizationResponse`, `forceDeleteAny` → `getForceDeleteAnyAuthorizationResponse`
+  (tampoco los `can*` de esas cuatro).
+- Un Resource que sobreescribe `getAuthorizationResponse` cubre todas sus habilidades.
 - Por cada panel de `Filament::getPanels()`: si `$panel->isAuthorizationStrict()` es `true`, sus Resources se
   dan por cubiertos (Filament falla cerrado) y se pasa al siguiente panel.
-- Por cada Resource (mantener el `class_exists` de hoy): una habilidad está cubierta si
+- Por cada Resource (mantener el `class_exists` de hoy): si `$resourceClase::shouldCheckPolicyExistence()` es
+  `false`, se da por cubierto (falla cerrado vía `Gate::inspect`). Si no, una habilidad está cubierta si
   `($policy = Gate::getPolicyFor($modelo)) !== null && method_exists($policy, $habilidad)`, **o** si el Resource
-  declara su propio método `can*` correspondiente (misma técnica de hoy: `ReflectionMethod::getDeclaringClass()`
+  declara uno de sus métodos de la lista (misma técnica de hoy: `method_exists` + `ReflectionMethod::getDeclaringClass()`
   distinto de `Filament\Resources\Resource`; generalizar `declaraSuPropioCanViewAny` a
   `declaraSuPropio(string $resourceClase, string $metodo): bool`).
 - Si falta alguna, una línea de fallo por Resource que nombre: la clase del Resource, la clase del modelo, la
   policy resuelta (su clase) o «ninguna policy», y **solo** las habilidades que faltan (nombres exactos de arriba,
-  separados por coma) con su `can*` equivalente; y que diga que sin el método Filament concede
-  (`Response::allow()`) y que el arreglo es agregar los métodos a la policy, sobreescribir los `can*()` o activar
-  `->strictAuthorization()` en el panel. No nombrar una habilidad cubierta (el test lo comprueba con
+  separados por coma); y que diga que sin el método Filament concede (`Response::allow()`) y que el arreglo es
+  agregar los métodos a la policy, sobreescribir `get<Habilidad>AuthorizationResponse()` (o `canViewAny/canView/
+  canCreate/canEdit` para esas cuatro) o activar `->strictAuthorization()` en el panel. No nombrar una habilidad cubierta (el test lo comprueba con
   `\bviewAny\b`; ojo: «canViewAny» no calza con esa regex, «viewAny» suelto sí).
 - La aserción final sigue siendo `Assert::assertSame([], $fallos, ...)` (corre siempre, también sin Resources).
 - `lasPoliticasExactasEstanRegistradas()` no cambia.
@@ -117,15 +131,17 @@ Confirmado con lectura del código de este repo (no del gemelo):
 **Verificación (literal):**
 1. Rojo, tras copiar fixtures y test y antes de tocar `src/`:
    `bash $S/verificar.sh candados-h01-h03 1 --rojo 'XDEBUG_MODE=off ./vendor/bin/pest tests/Candados/NingunResourceSinAutorizacionTest.php'`
-   Rojo medido por el arquitecto sobre `b975e15` (3 failed, 9 passed): «detecta una policy registrada a la que
+   Rojo medido por el arquitecto sobre `b975e15` (5 failed, 10 passed): «detecta una policy registrada a la que
    le faltan …» («el candado dio verde a una policy sin update ni delete»), «detecta un Resource sin policy que
-   solo sobreescribe canViewAny()» (`AssertionFailedError not thrown`) y «con SoftDeletes, exige también …»
-   («falta nombrar «restore»»). «pasa con un panel en strictAuthorization()» pasa hoy (ambos Resources usan
+   solo sobreescribe canViewAny()» (`AssertionFailedError not thrown`), «con SoftDeletes, exige también …»
+   («falta nombrar «restore»»), «detecta un Resource que solo «autoriza» borrar con canDelete()» («el candado
+   dio verde a un canDelete() que DeleteAction nunca consulta») y «pasa con un Resource en
+   checkPolicyExistence(false)» (el candado de hoy lo marca «sin autorización real»). «pasa con un panel en strictAuthorization()» pasa hoy (ambos Resources usan
    `ModeloDePaquete`, que tiene policy) y tiene que SEGUIR pasando con la regla nueva: es la que obliga a respetar
    el modo estricto.
 2. Verde: `bash $S/verificar.sh candados-h01-h03 1 'XDEBUG_MODE=off ./vendor/bin/pest tests/Candados/NingunResourceSinAutorizacionTest.php'` → exit 0.
 
-**Criterios de aceptación:** los 12 tests del archivo en verde; los cuatro rojos de arriba pasan por el código y
+**Criterios de aceptación:** los 15 tests del archivo en verde; los cinco rojos de arriba pasan por el código y
 no por cambiar el test; ningún otro test del repo cambia de verde a rojo (se mide en la Tarea final).
 
 ### Archivos literales de la Tarea 1
@@ -319,7 +335,7 @@ class ResourceConPapelera extends Resource
 }
 ````
 
-#### `tests/Fixtures/App/Filament/Resources/ResourceSinPolicyConTodosSusCanPropios.php`
+#### `tests/Fixtures/App/Filament/Resources/ResourceSinPolicyConAutorizacionPropia.php`
 
 ````php
 <?php
@@ -329,14 +345,73 @@ declare(strict_types=1);
 namespace Muni\Candados\Tests\Fixtures\App\Filament\Resources;
 
 use Filament\Resources\Resource;
+use Illuminate\Auth\Access\Response;
 use Illuminate\Database\Eloquent\Model;
 use Muni\Candados\Tests\Fixtures\App\Models\ModeloDePaquete;
 
 /**
- * Cumple, aunque no tenga policy: autoriza a mano y a propósito
- * sobreescribiendo cada `can*()` que usan sus páginas y acciones.
+ * Cumple, aunque no tenga policy: autoriza a mano y a propósito cada
+ * habilidad por donde Filament 5 de verdad pregunta. `canViewAny`, `canView`,
+ * `canCreate` y `canEdit` se respetan como sobreescritura; borrar no:
+ * `DeleteAction` y `DeleteBulkAction` llaman a `getDelete*AuthorizationResponse()`
+ * directo, así que es eso lo que hay que sobreescribir.
  */
-class ResourceSinPolicyConTodosSusCanPropios extends Resource
+class ResourceSinPolicyConAutorizacionPropia extends Resource
+{
+    protected static ?string $model = ModeloDePaquete::class;
+
+    public static function canViewAny(): bool
+    {
+        return true;
+    }
+
+    public static function canView(Model $record): bool
+    {
+        return true;
+    }
+
+    public static function canCreate(): bool
+    {
+        return false;
+    }
+
+    public static function canEdit(Model $record): bool
+    {
+        return false;
+    }
+
+    public static function getDeleteAuthorizationResponse(Model $record): Response
+    {
+        return Response::deny();
+    }
+
+    public static function getDeleteAnyAuthorizationResponse(): Response
+    {
+        return Response::deny();
+    }
+}
+````
+
+#### `tests/Fixtures/App/Filament/Resources/ResourceConSoloCanDelete.php`
+
+````php
+<?php
+
+declare(strict_types=1);
+
+namespace Muni\Candados\Tests\Fixtures\App\Filament\Resources;
+
+use Filament\Resources\Resource;
+use Illuminate\Auth\Access\Response;
+use Illuminate\Database\Eloquent\Model;
+use Muni\Candados\Tests\Fixtures\App\Models\ModeloDePaquete;
+
+/**
+ * No cumple (H-01): todo autorizado a mano salvo borrar, que «autoriza» con
+ * `canDelete()`. En Filament 5 `DeleteAction` no llama a `canDelete()`: usa
+ * `getDeleteAuthorizationResponse()`, que sin policy concede.
+ */
+class ResourceConSoloCanDelete extends Resource
 {
     protected static ?string $model = ModeloDePaquete::class;
 
@@ -365,10 +440,35 @@ class ResourceSinPolicyConTodosSusCanPropios extends Resource
         return false;
     }
 
-    public static function canDeleteAny(): bool
+    public static function getDeleteAnyAuthorizationResponse(): Response
     {
-        return false;
+        return Response::deny();
     }
+}
+````
+
+#### `tests/Fixtures/App/Filament/Resources/ResourceSinComprobarPolicy.php`
+
+````php
+<?php
+
+declare(strict_types=1);
+
+namespace Muni\Candados\Tests\Fixtures\App\Filament\Resources;
+
+use Filament\Resources\Resource;
+use Muni\Candados\Tests\Fixtures\App\Models\ModeloDePaquete;
+
+/**
+ * Cumple sin policy: con `checkPolicyExistence(false)` Filament pregunta
+ * directo a `Gate::inspect()`, que deniega toda habilidad no definida.
+ * Falla cerrado, igual que el panel en modo estricto.
+ */
+class ResourceSinComprobarPolicy extends Resource
+{
+    protected static ?string $model = ModeloDePaquete::class;
+
+    protected static bool $shouldCheckPolicyExistence = false;
 }
 ````
 
@@ -412,10 +512,12 @@ use Filament\Facades\Filament;
 use Illuminate\Support\Facades\Gate;
 use Muni\Candados\Candados\NingunResourceSinAutorizacion;
 use Muni\Candados\Tests\Fixtures\App\Filament\Resources\ResourceConPapelera;
+use Muni\Candados\Tests\Fixtures\App\Filament\Resources\ResourceConSoloCanDelete;
 use Muni\Candados\Tests\Fixtures\App\Filament\Resources\ResourceConPolicyDeSoloLectura;
 use Muni\Candados\Tests\Fixtures\App\Filament\Resources\ResourceConPolicyRegistrada;
 use Muni\Candados\Tests\Fixtures\App\Filament\Resources\ResourceSinPolicyConCanViewAnyPropio;
-use Muni\Candados\Tests\Fixtures\App\Filament\Resources\ResourceSinPolicyConTodosSusCanPropios;
+use Muni\Candados\Tests\Fixtures\App\Filament\Resources\ResourceSinComprobarPolicy;
+use Muni\Candados\Tests\Fixtures\App\Filament\Resources\ResourceSinPolicyConAutorizacionPropia;
 use Muni\Candados\Tests\Fixtures\App\Filament\Resources\ResourceSinPolicyNiCanViewAny;
 use Muni\Candados\Tests\Fixtures\App\Models\ModeloConPapelera;
 use Muni\Candados\Tests\Fixtures\App\Models\ModeloDePaquete;
@@ -455,8 +557,8 @@ it('detecta un Resource sin policy y sin canViewAny propio, nombrando el Resourc
     }
 });
 
-it('pasa cuando el Resource no tiene policy pero sobreescribe todos sus can*() a mano', function (): void {
-    Filament::getCurrentOrDefaultPanel()->resources([ResourceSinPolicyConTodosSusCanPropios::class]);
+it('pasa cuando el Resource no tiene policy pero autoriza a mano cada habilidad por donde Filament pregunta', function (): void {
+    Filament::getCurrentOrDefaultPanel()->resources([ResourceSinPolicyConAutorizacionPropia::class]);
 
     (new NingunResourceSinAutorizacion)->todoResourceAutorizaDeVerdad();
 });
@@ -535,6 +637,36 @@ it('pasa con un panel en strictAuthorization(): Filament falla cerrado ante el m
     (new NingunResourceSinAutorizacion)->todoResourceAutorizaDeVerdad();
 });
 
+it('Filament no consulta canDelete() para borrar: usa getDeleteAuthorizationResponse() (por eso no cubre)', function (): void {
+    expect(ResourceConSoloCanDelete::canDelete(new ModeloDePaquete))->toBeFalse()
+        ->and(ResourceConSoloCanDelete::getDeleteAuthorizationResponse(new ModeloDePaquete)->allowed())->toBeTrue();
+});
+
+it('detecta un Resource que solo «autoriza» borrar con canDelete(), nombrando solo delete', function (): void {
+    Filament::getCurrentOrDefaultPanel()->resources([ResourceConSoloCanDelete::class]);
+
+    try {
+        (new NingunResourceSinAutorizacion)->todoResourceAutorizaDeVerdad();
+        test()->fail('el candado dio verde a un canDelete() que DeleteAction nunca consulta');
+    } catch (AssertionFailedError $falla) {
+        $mensaje = $falla->getMessage();
+
+        expect(str_contains($mensaje, ResourceConSoloCanDelete::class))->toBeTrue($mensaje);
+        expect(preg_match('/\bdelete\b/', $mensaje))->toBe(1, "falta nombrar «delete»: {$mensaje}");
+        expect(preg_match('/\bdeleteAny\b/', $mensaje))->toBe(0, "deleteAny está cubierta: {$mensaje}");
+        expect(preg_match('/\bupdate\b/', $mensaje))->toBe(0, "update está cubierta: {$mensaje}");
+    }
+});
+
+it('pasa con un Resource en checkPolicyExistence(false): Gate deniega lo no definido', function (): void {
+    Filament::getCurrentOrDefaultPanel()->resources([ResourceSinComprobarPolicy::class]);
+
+    expect(ResourceSinComprobarPolicy::canEdit(new ModeloDePaquete))->toBeFalse()
+        ->and(ResourceSinComprobarPolicy::getDeleteAuthorizationResponse(new ModeloDePaquete)->allowed())->toBeFalse();
+
+    (new NingunResourceSinAutorizacion)->todoResourceAutorizaDeVerdad();
+});
+
 // --- Lista explícita opcional: modelo => policy exacta ---------------------
 
 it('con lista explícita, pasa cuando el modelo resuelve a la policy exacta esperada', function (): void {
@@ -578,29 +710,36 @@ it('con lista explícita, detecta un modelo que no resuelve a ninguna policy', f
 - **Guardias**: por cada `\bif\s*\(`, tomar la condición balanceando paréntesis. Si la condición no contiene una
   llamada que mira producción, se ignora. Si la contiene:
   - **negada** (la primera llamada que mira producción de la condición va precedida, ignorando espacios, por `!`):
-    guardia válida en el desplazamiento del `if`;
+    su cuerpo es el bloque `{…}` que sigue (balanceando llaves). Su **cobertura** es ese bloque más el cuerpo de
+    cada método `function <m>(…) {…}` del mismo archivo llamado como `$this-><m>(` dentro del bloque. Es una
+    guardia válida solo si su cobertura contiene al menos una siembra (un `if (! …)` que no envuelve ninguna
+    siembra no protege nada y no cuenta);
   - **no negada**: el cuerpo es el bloque `{…}` que sigue a la condición (balanceando llaves) o, sin llaves, el
     texto hasta el siguiente `;`. Si el cuerpo contiene una siembra → **guardia invertida**. Si no, y contiene
-    `\breturn\b` o `\bthrow\b` → guardia válida en el desplazamiento del `if`. Si no tiene ninguna de las dos
-    cosas, se ignora.
+    `\breturn\b` o `\bthrow\b` → **salida temprana** válida; cubre toda siembra cuyo desplazamiento sea mayor
+    que el del `if`. Si no tiene ninguna de las dos cosas, se ignora.
+- Una siembra está **cubierta** si está después de una salida temprana válida o dentro de la cobertura de una
+  guardia negada válida.
 - `ningunSeederSiembraCredencialesSinExcluirProduccion()`: un seeder con siembra va a la lista de fallos si tiene
   alguna guardia invertida **o** no tiene ninguna guardia válida. Mensaje: el mismo de hoy
   (`'siembran credenciales también en producción: '.implode(', ', $nombres)`); se permite agregar entre
   paréntesis el motivo tras el nombre (p. ej. `CuentasSeeder.php (guardia invertida)`) siempre que el nombre del
   archivo siga apareciendo y el test existente `'... producción: SinGuardiaSeeder.php'` siga pasando.
-- `laGuardiaDeEntornoVaAntesDeLaPrimeraContrasena()`: igual que hoy, pero con «primera siembra» y «primera guardia
-  válida» definidas como arriba. Mensaje sin cambios. La aserción final sigue incondicional.
+- `laGuardiaDeEntornoVaAntesDeLaPrimeraContrasena()`: un seeder va a la lista si alguna de sus siembras (todas
+  las coincidencias, no solo la primera) no está cubierta. Mensaje sin cambios
+  (`'<archivo>: siembra una contraseña antes de mirar el entorno'`). La aserción final sigue incondicional.
 - Constantes `SIEMBRA`/`GUARDIAS` se reemplazan por las nuevas; actualizar el docblock de la clase.
 
 **Verificación (literal):**
 1. Rojo, tras copiar el test y antes de tocar `src/`:
    `bash $S/verificar.sh candados-h01-h03 2 --rojo 'XDEBUG_MODE=off ./vendor/bin/pest tests/Candados/SeedersSinCredencialesEnProduccionTest.php'`
-   Rojo medido por el arquitecto sobre `b975e15` (10 failed, 11 passed): los 10 casos de «detecta credenciales
-   sembradas sin excluir producción» (`AssertionFailedError not thrown`). Los 6 legítimos y los 5 existentes
+   Rojo medido por el arquitecto sobre `b975e15` (12 failed, 11 passed): los 11 casos de «detecta credenciales
+   sembradas sin excluir producción» y «detecta la siembra que queda fuera del if negado…» (todos
+   `AssertionFailedError not thrown`). Los 6 legítimos y los 5 existentes
    pasan hoy y tienen que seguir pasando (son los que impiden «arreglarlo» rechazando todo).
 2. Verde: `bash $S/verificar.sh candados-h01-h03 2 'XDEBUG_MODE=off ./vendor/bin/pest tests/Candados/SeedersSinCredencialesEnProduccionTest.php'` → exit 0.
 
-**Criterios de aceptación:** los 21 casos del archivo en verde; `tests/Fixtures/Cumple` y `NoCumple` intactos;
+**Criterios de aceptación:** los 23 casos del archivo en verde; `tests/Fixtures/Cumple` y `NoCumple` intactos;
 `tests/Adopcion/TodosTest.php` sigue verde (Tarea final).
 
 ### Archivo literal de la Tarea 2
@@ -730,7 +869,19 @@ it('detecta credenciales sembradas sin excluir producción', function (string $c
     'una lista de entornos que no incluye production, negada' => [
         "public function run(): void { if (! app()->environment(['local'])) { return; } User::factory()->create(); }",
     ],
+    'if negado que no envuelve la siembra' => [
+        "public function run(): void { if (! app()->isProduction()) { \$this->command?->info('x'); } User::factory()->create(); }",
+    ],
 ]);
+
+it('detecta la siembra que queda fuera del if negado aunque otra quede dentro', function () use ($unSeeder): void {
+    $candado = new SeedersSinCredencialesEnProduccion($unSeeder(
+        "public function run(): void {\nif (! app()->environment('production')) {\nUser::factory()->create();\n}\nUser::create(['email' => 'b@example.test', 'password' => 'secreto']);\n}"
+    ));
+
+    expect(fn () => $candado->laGuardiaDeEntornoVaAntesDeLaPrimeraContrasena())
+        ->toThrow(AssertionFailedError::class, 'CuentasSeeder.php: siembra una contraseña antes de mirar el entorno');
+});
 
 it('acepta las formas legítimas de excluir producción antes de sembrar', function (string $cuerpo) use ($unSeeder): void {
     $candado = new SeedersSinCredencialesEnProduccion($unSeeder($cuerpo));
@@ -771,16 +922,20 @@ it('acepta las formas legítimas de excluir producción antes de sembrar', funct
   aplican sobre el contenido **sin comentarios** (`token_get_all()`, quitando `T_COMMENT` y `T_DOC_COMMENT`).
 - Detección nueva por tokens (`token_get_all()`, saltando `T_WHITESPACE`, `T_COMMENT`, `T_DOC_COMMENT`):
   - un `T_STRING` cuyo nombre, sin distinguir mayúsculas, es `login`, `loginUsingId`, `attempt` o `attemptWhen`;
-  - precedido por `T_OBJECT_OPERATOR` o `T_NULLSAFE_OBJECT_OPERATOR` (cualquier receptor), **o** por
+  - precedido por `T_OBJECT_OPERATOR` o `T_NULLSAFE_OBJECT_OPERATOR` cuando la cadena del receptor —los tokens
+    hacia atrás desde `->` mientras sean `T_STRING`, `T_VARIABLE`, `T_NAME_*`, `->`, `?->`, `::` o grupos
+    `(…)` balanceados— contiene algún `T_STRING`/`T_VARIABLE`/`T_NAME_*` con `auth` o `guard` (sin distinguir
+    mayúsculas): `auth()->login`, `Auth::guard('web')->login`, `Filament::auth()->login`, `$this->guard->attempt`
+    cuentan; `$limitador->attempt` no; **o** por
     `T_DOUBLE_COLON` cuando el token anterior a `::` es `T_STRING`, `T_NAME_QUALIFIED` o
     `T_NAME_FULLY_QUALIFIED` cuyo último segmento (tras `\`) es `Auth` sin distinguir mayúsculas
     (`RateLimiter::attempt` no cuenta);
   - y seguido por `(` (una declaración `function login(` no cuenta: va precedida por `T_FUNCTION`).
   - Se separan los argumentos de primer nivel por comas, llevando la profundidad de `(`, `[`, `{` (incluidos
     `T_CURLY_OPEN` y `T_DOLLAR_OPEN_CURLY_BRACES`); una coma final sin argumento se ignora.
-  - El argumento de recordar es el nombrado `remember:` si existe; si no, el posicional: índice 1 para `login`,
-    `loginUsingId` y `attempt`; índice 2 para `attemptWhen`.
-  - Si existe y su texto, recortado y en minúsculas, no es exactamente `false` → hallazgo con la descripción
+  - El argumento de recordar es el nombrado `remember:` si existe (su valor es el texto DESPUÉS de los dos
+    puntos); si no, el posicional: índice 1 para `login`, `loginUsingId` y `attempt`; índice 2 para `attemptWhen`.
+  - Si existe y su valor, recortado y en minúsculas, no es exactamente `false` → hallazgo con la descripción
     `"{$metodo}(…) con argumento de recordar distinto de false"` (`$metodo` tal como está escrito).
   - Un mismo archivo puede salir por una regex y por los tokens a la vez: no hace falta deduplicar.
 - Directorios por omisión: `app/` y `routes/` (obligatorios, falla clara si faltan, como hoy) **más**
@@ -791,7 +946,7 @@ it('acepta las formas legítimas de excluir producción antes de sembrar', funct
 **Verificación (literal):**
 1. Rojo, tras copiar el test y antes de tocar `src/`:
    `bash $S/verificar.sh candados-h01-h03 3 --rojo 'XDEBUG_MODE=off ./vendor/bin/pest tests/Candados/NadieEmiteCookieDeRecordarTest.php'`
-   Rojo medido por el arquitecto sobre `b975e15` (12 failed, 13 passed): los 10 casos de «detecta las formas
+   Rojo medido por el arquitecto sobre `b975e15` (13 failed, 14 passed): los 11 casos de «detecta las formas
    posicionales…» (`AssertionFailedError not thrown`), «no marca … en un comentario» (la regex vieja ve
    `Auth::attempt($c,` dentro del comentario: «Vuelve a emitirse la cookie de recordar en:») y «recorre las vistas
    Volt» (no lanza). El resto pasa hoy y tiene que seguir pasando.
@@ -885,6 +1040,7 @@ it('detecta las formas posicionales y con array de pedir la cookie', function (s
     'Auth con nombre completo y TRUE en mayúsculas' => ['\Illuminate\Support\Facades\Auth::login($user, TRUE);'],
     'Auth::guard()->login posicional' => ['Auth::guard("web")->login($user, true);'],
     'attemptWhen con tercer argumento' => ['Auth::attemptWhen($credenciales, [fn ($u) => true], true);'],
+    'Filament::auth()->login posicional' => ['Filament::auth()->login($usuario, true);'],
     'en varias líneas' => ["Auth::attempt(\n    \$this->only(['email', 'password']),\n    \$this->boolean('recordar'),\n);"],
 ]);
 
@@ -897,6 +1053,7 @@ it('no marca las formas que no piden la cookie', function (string $codigo) use (
     'attempt con array y false' => ['Auth::attempt(["email" => $e, "password" => $p], false);'],
     'remember: false' => ['Auth::login($user, remember: false);'],
     'RateLimiter::attempt no es Auth' => ['RateLimiter::attempt("enviar:".$id, 5, fn () => true);'],
+    'attempt de un limitador por instancia no es Auth' => ['$limitador->attempt("enviar:".$id, 5, $callback);'],
     'en un comentario' => ["// Auth::login(\$user, true);\n/* Auth::attempt(\$c, true); */"],
     'en una cadena' => ["\$texto = 'Auth::login(\$user, true)';"],
     'declarar un método login no es llamarlo' => ['class Formulario { public function login(string $a, bool $b): void {} }'],
@@ -932,6 +1089,34 @@ it('no falla si el proyecto no tiene resources/views', function (): void {
 });
 ````
 
+## Respuesta a la crítica
+
+Crítica de la ronda 1: DeepSeek está vetado en repos municipales (rc=6) y el arnés instalado no conecta
+Antigravity a `sellar`. La crítica la hizo una instancia independiente de Opus, de solo lectura, sin el
+razonamiento del arquitecto. Veredicto: `CRITICA: OBJECIONES`. Qué se hizo con cada punto:
+
+1. **(Bloqueante, aceptada.)** H-01: Filament 5.12.4 no consulta `canDelete*`/`canRestore*`/`canForceDelete*`.
+   Lo confirmé en `HasAuthorization.php:143-181` y en `Page.php:454-464`. El contrato ahora exige
+   `get<Habilidad>AuthorizationResponse()` para esas habilidades. La fixture legítima pasó a
+   `ResourceSinPolicyConAutorizacionPropia`, que sobreescribe `getDelete*AuthorizationResponse()`. Se agregaron
+   `ResourceConSoloCanDelete` (rojo, nombra solo `delete`) y un test de comportamiento que muestra que
+   `canDelete()` no protege.
+2. **(Bloqueante, aceptada.)** H-02: una guardia negada solo cubre su bloque y los métodos `$this->m()` que se
+   llaman desde él. Un `if (! …)` que no envuelve ninguna siembra ya no cuenta. La comprobación de forma revisa
+   cada siembra. Se agregaron dos casos: uno en el dataset de fallos y un test de siembra fuera del bloque.
+3. **(Aceptada.)** `checkPolicyExistence(false)` cuenta como cubierto: falla cerrado vía `Gate::inspect`. Hay un
+   test que lo comprueba con su comportamiento.
+4. **(Aceptada.)** H-03: con `->`, el receptor tiene que mencionar `auth` o `guard`. Se agregaron un caso «no marca»
+   (`$limitador->attempt("…", 5, $callback)`) y uno «marca» (`Filament::auth()->login`).
+5. **(Aceptada.)** Queda explícito que con `remember:` se compara el valor que va después de los dos puntos.
+6. **(Aceptada como límite.)** La salida temprana dentro de un helper definido antes de la siembra se anotó en
+   «Fuera de alcance».
+7. **(Diferida.)** Los directorios temporales de los datasets quedan sin borrar. Es deuda anotada.
+8. **(Aceptada.)** Los conteos de rojos y de tests se unificaron con lo medido.
+
+Todos los rojos se volvieron a medir sobre `b975e15` con los archivos literales de este plan, en una copia
+desechable del worktree.
+
 ## Tarea final — verificación de cierre
 
 1. `CHANGELOG.md`: bajo `[Sin publicar]` (crearla si no existe, arriba de la última versión), una sección
@@ -955,8 +1140,11 @@ omitidos nuevos; los dos escáneres con salida 0 (un hallazgo alto se corrige, n
   caso «sin paneles en testing da verde sin revisar nada» (citado como «por confirmar» en H-01): no se tocan.
 - Meter `ningunResourceSinAutorizacion` en `Candados::todos()` (H-10).
 - Comprobar la guardia de seeders por comportamiento (correr `db:seed` con `APP_ENV=production`): se queda en
-  análisis estático. Límite conocido que se acepta: un `if (! …isProduction() || $otra)` negado con disyunción
-  pasa como guardia válida.
+  análisis estático. Límites conocidos que se aceptan: un `if (! …isProduction() || $otra)` negado con
+  disyunción pasa como guardia válida; una salida temprana dentro de un helper o closure definido ANTES de la
+  siembra la cubre aunque no corra en `run()`.
+- Borrar los directorios temporales que crean los datasets nuevos (sugerencia menor de la crítica, aceptada como
+  deuda).
 - Dependencias nuevas en `composer.json`, cambios en `phpstan.neon`, baseline o `@phpstan-ignore`.
 - Cualquier archivo de `tests/Fixtures/Cumple/` o `tests/Fixtures/NoCumple/`.
 - No tocar `~/.claude`, el arnés de la skill (`claude-arquitecto.sh`, `proveedores.sh`, `verificar.sh`,
