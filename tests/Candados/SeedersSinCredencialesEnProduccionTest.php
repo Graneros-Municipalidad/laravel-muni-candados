@@ -65,3 +65,97 @@ it('un directorio de seeders sin ninguno que siembre credenciales deja constanci
         rmdir($ruta);
     }
 });
+
+/*
+ * H-02 (auditoría 2026-12-01): el candado solo reconocía `Hash::make(` como
+ * siembra y daba por buena la guardia por la mera PRESENCIA de la cadena,
+ * aunque estuviera invertida o en un comentario. El DatabaseSeeder por
+ * omisión de Laravel 11+ (`User::factory()->create([...])`) pasaba en verde.
+ */
+$unSeeder = function (string $cuerpo): string {
+    $ruta = sys_get_temp_dir().'/seeders-h02-'.uniqid('', true);
+    mkdir($ruta);
+    file_put_contents(
+        $ruta.'/CuentasSeeder.php',
+        "<?php\n\nnamespace Database\\Seeders;\n\nuse App\\Models\\User;\nuse Illuminate\\Database\\Seeder;\nuse Illuminate\\Support\\Facades\\DB;\nuse Illuminate\\Support\\Facades\\Hash;\n\n"
+        ."class CuentasSeeder extends Seeder\n{\n".$cuerpo."\n}\n"
+    );
+
+    return $ruta;
+};
+
+it('detecta credenciales sembradas sin excluir producción', function (string $cuerpo) use ($unSeeder): void {
+    $candado = new SeedersSinCredencialesEnProduccion($unSeeder($cuerpo));
+
+    expect(fn () => $candado->ningunSeederSiembraCredencialesSinExcluirProduccion())
+        ->toThrow(AssertionFailedError::class, 'CuentasSeeder.php');
+})->with([
+    'factory de User, como el DatabaseSeeder de Laravel' => [
+        'public function run(): void { User::factory()->create(["email" => "admin@example.test"]); }',
+    ],
+    'factory del modelo de usuario configurado (Usuario)' => [
+        'public function run(): void { \App\Models\Usuario::factory()->create(); }',
+    ],
+    'bcrypt' => [
+        'public function run(): void { User::create(["email" => "a@example.test", "password" => bcrypt("secreto")]); }',
+    ],
+    'contraseña en claro con el cast hashed' => [
+        "public function run(): void { User::create(['email' => 'a@example.test', 'password' => 'secreto']); }",
+    ],
+    'insert directo en la tabla users' => [
+        'public function run(): void { DB::table("users")->insert(["email" => "a@example.test", "password" => "x"]); }',
+    ],
+    'guardia invertida: siembra DENTRO del if de producción' => [
+        "public function run(): void { if (app()->environment('production')) { User::create(['password' => Hash::make('admin')]); } }",
+    ],
+    'guardia invertida con isProduction()' => [
+        'public function run(): void { if (app()->isProduction()) { User::factory()->create(); } }',
+    ],
+    'la guardia solo está en un comentario' => [
+        "public function run(): void {\n// if (app()->isProduction()) { return; }\nUser::create(['password' => Hash::make('x')]); }",
+    ],
+    'la guardia solo está en un docblock' => [
+        "/** Antes hacía: if (app()->environment('production')) { return; } */\npublic function run(): void { User::factory()->create(); }",
+    ],
+    'una lista de entornos que no incluye production, negada' => [
+        "public function run(): void { if (! app()->environment(['local'])) { return; } User::factory()->create(); }",
+    ],
+    'if negado que no envuelve la siembra' => [
+        "public function run(): void { if (! app()->isProduction()) { \$this->command?->info('x'); } User::factory()->create(); }",
+    ],
+]);
+
+it('detecta la siembra que queda fuera del if negado aunque otra quede dentro', function () use ($unSeeder): void {
+    $candado = new SeedersSinCredencialesEnProduccion($unSeeder(
+        "public function run(): void {\nif (! app()->environment('production')) {\nUser::factory()->create();\n}\nUser::create(['email' => 'b@example.test', 'password' => 'secreto']);\n}"
+    ));
+
+    expect(fn () => $candado->laGuardiaDeEntornoVaAntesDeLaPrimeraContrasena())
+        ->toThrow(AssertionFailedError::class, 'CuentasSeeder.php: siembra una contraseña antes de mirar el entorno');
+});
+
+it('acepta las formas legítimas de excluir producción antes de sembrar', function (string $cuerpo) use ($unSeeder): void {
+    $candado = new SeedersSinCredencialesEnProduccion($unSeeder($cuerpo));
+
+    $candado->ningunSeederSiembraCredencialesSinExcluirProduccion();
+    $candado->laGuardiaDeEntornoVaAntesDeLaPrimeraContrasena();
+})->with([
+    'return temprano con aviso' => [
+        "public function run(): void {\nif (app()->environment('production')) {\n\$this->command?->warn('omitido en producción');\n\nreturn;\n}\nUser::factory()->create();\n}",
+    ],
+    'return temprano con isProduction() y lista' => [
+        "public function run(): void {\nif (app()->isProduction() || ! app()->environment(['local', 'testing'])) {\nreturn;\n}\nUser::updateOrCreate(['email' => 'a@example.test'], ['password' => Hash::make('password')]);\n}",
+    ],
+    'throw temprano' => [
+        "public function run(): void {\nif (app()->environment('production') || ! app()->environment(['local', 'testing'])) {\nthrow new \\RuntimeException('solo local');\n}\nUser::factory()->create();\n}",
+    ],
+    'if negado que envuelve un método privado definido después' => [
+        "public function run(): void {\nif (! app()->environment('production')) {\n\$this->sembrarUsuariosDemo();\n}\n}\n\nprivate function sembrarUsuariosDemo(): void {\nUser::updateOrCreate(['email' => 'demo@example.test'], ['password' => Hash::make('password')]);\n}",
+    ],
+    'if negado con conjunción' => [
+        "public function run(): void {\nif (! app()->isProduction() && app()->environment(['local', 'testing'])) {\nUser::factory()->create();\n}\n}",
+    ],
+    'if negado con lista que incluye production' => [
+        "public function run(): void {\nif (! app()->environment('testing', 'production')) {\nUser::factory()->create();\n}\n}",
+    ],
+]);
