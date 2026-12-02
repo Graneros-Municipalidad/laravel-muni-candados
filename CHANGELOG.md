@@ -7,6 +7,31 @@ Formato: [Keep a Changelog](https://keepachangelog.com/es/1.1.0/). Versionado se
 ### Seguridad
 
 - `filament/filament` (require-dev) con piso `^5.10` (antes `^5.0`): la suite del paquete se prueba contra la versión corregida de las cuatro advisories del 2026-10-08 (GHSA-6p72-cx74-63f5, GHSA-jpwg-8rw9-v3jj, GHSA-q2ph-j76w-c7qx y GHSA-9g92-9qj5-cqjc). No cambia lo que exige a quien lo instala: Filament sigue siendo opcional.
+- H-01 `ningunResourceSinAutorizacion`: daba verde con que el modelo tuviera
+  una policy, aunque le faltaran métodos, o con que el Resource sobreescribiera
+  solo `canViewAny()`. Filament 5 concede toda habilidad cuyo método no está en
+  la policy, así que una policy de solo lectura dejaba crear, editar y borrar.
+  Ahora exige `viewAny`, `view`, `create`, `update`, `delete` y `deleteAny`, más
+  `restore`, `restoreAny`, `forceDelete` y `forceDeleteAny` si el modelo usa
+  SoftDeletes. Cada una se cubre con un método de la policy o con el método del
+  Resource que Filament de verdad consulta (`canDelete()` no sirve: borrar pasa
+  por `getDeleteAuthorizationResponse()`). Un panel con `->strictAuthorization()`
+  o un Resource con `checkPolicyExistence(false)` fallan cerrado y se dan por
+  cubiertos.
+- H-02 `seedersSinCredencialesEnProduccion`: solo reconocía `Hash::make(` y
+  aceptaba la guardia con que la cadena apareciera, aunque estuviera invertida
+  (`if (app()->environment('production')) { siembra }`) o dentro de un
+  comentario. Por eso el `DatabaseSeeder` por omisión de Laravel
+  (`User::factory()`) pasaba en verde. Ahora analiza el código sin comentarios y
+  reconoce `bcrypt(`, `'password' =>` y la factory del modelo de usuario. Exige
+  que cada siembra venga después de una salida temprana o quede dentro de un
+  `if (! …)` que mire producción. La guardia invertida falla.
+- H-03 `nadieEmiteCookieDeRecordar`: no veía `Auth::login($u, true)`,
+  `loginUsingId`, `attempt` con un array literal, el `LoginForm` de Breeze
+  (`attempt($this->only([…]), $this->remember)`), `remember: $variable` ni
+  `attemptWhen`. Además marcaba en rojo un comentario y no recorría las vistas
+  Volt. Ahora lee los argumentos de cada llamada de acceso sobre `Auth` o sobre
+  un guard, ignora los comentarios y recorre `resources/views` cuando existe.
 
 ## [0.6.1] - 2026-09-11
 
