@@ -8,10 +8,10 @@ use Filament\Resources\Resource;
 use Muni\Candados\Tests\Fixtures\App\Models\ModeloDePaquete;
 
 /**
- * Cumple, aunque no tenga policy: autoriza a mano y a propósito
- * sobreescribiendo `canViewAny()`. El candado no puede marcarlo en rojo solo
- * porque no existe una policy — eso sería más estricto de lo que pide la
- * regla.
+ * No cumple (H-01): sin policy y sobreescribiendo SOLO `canViewAny()`.
+ * Antes el candado lo daba por bueno, pero `canView`, `canCreate`,
+ * `canEdit`, `canDelete` y `canDeleteAny` siguen en `Response::allow()`:
+ * quien entra a la lista puede editar y borrar.
  */
 class ResourceSinPolicyConCanViewAnyPropio extends Resource
 {
