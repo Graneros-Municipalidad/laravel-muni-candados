@@ -76,11 +76,19 @@ final class Candados
     /**
      * Ningún seeder siembra credenciales sin excluir producción.
      *
+     * Ojo: `todos()` ya registra este candado. Volver a llamarlo en el mismo
+     * archivo de test lanza `TestAlreadyExist`.
+     *
      * @param  string|null  $rutaDeSeeders  por omisión `database/seeders`
+     * @param  list<string>  $rutasAdicionales  otras carpetas de seeders (p. ej. de un paquete en `vendor/`)
+     * @param  list<array<string, mixed>>  $excepciones  cada una con `archivo`, `guarda` y `motivo`
      */
-    public static function seedersSinCredencialesEnProduccion(?string $rutaDeSeeders = null): void
-    {
-        (new SeedersSinCredencialesEnProduccion($rutaDeSeeders))->registrar();
+    public static function seedersSinCredencialesEnProduccion(
+        ?string $rutaDeSeeders = null,
+        array $rutasAdicionales = [],
+        array $excepciones = [],
+    ): void {
+        (new SeedersSinCredencialesEnProduccion($rutaDeSeeders, $rutasAdicionales, $excepciones))->registrar();
     }
 
     /**
