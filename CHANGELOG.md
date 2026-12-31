@@ -15,6 +15,15 @@ Formato: [Keep a Changelog](https://keepachangelog.com/es/1.1.0/). Versionado se
 
 ### Seguridad
 
+- `openspout/openspout` (require-dev) con piso `^4.33.3`: es una dependencia
+  transitiva de `filament/actions` (que la trae `filament/filament`), y sus
+  versiones hasta la `4.33.2` están marcadas por cuatro advisories (GHSA-84qc-g7hh-cwgg,
+  GHSA-7g7f-p94m-g5hm, GHSA-pq3h-25qj-3r5g y GHSA-2fvc-2hc6-3v92). El paquete no
+  guarda lockfile, así que `composer install` resuelve de nuevo en cada CI y
+  Composer se negaba a instalar cualquier versión segura: la instalación entera
+  quedaba sin resolver. El piso deja la `4.33.3`, que es la primera sin ninguna
+  de las cuatro. No cambia lo que exige a quien lo instala: OpenSpout sigue
+  siendo opcional y entra solo con Filament.
 - `filament/filament` (require-dev) con piso `^5.10` (antes `^5.0`): la suite del paquete se prueba contra la versión corregida de las cuatro advisories del 2026-10-08 (GHSA-6p72-cx74-63f5, GHSA-jpwg-8rw9-v3jj, GHSA-q2ph-j76w-c7qx y GHSA-9g92-9qj5-cqjc). No cambia lo que exige a quien lo instala: Filament sigue siendo opcional.
 - H-01 `ningunResourceSinAutorizacion`: daba verde con que el modelo tuviera
   una policy, aunque le faltaran métodos, o con que el Resource sobreescribiera
