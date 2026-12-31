@@ -15,11 +15,15 @@
         "pestphp/pest": "^4.0"
     },
     "require-dev": {
-        "filament/filament": "^5.10",
+        "filament/filament": "^5.12.5",
         "larastan/larastan": "^3.0",
         "laravel/pint": "^1.18",
         "orchestra/testbench": "^11.0",
         "phpstan/phpstan": "^2.0"
+    },
+    "conflict": {
+        "egulias/email-validator": "<4.0.7",
+        "masterminds/html5": "<2.15.1"
     },
     "suggest": {
         "filament/filament": "Para que el candado de la cookie de recordar encuentre solo la URL del panel y la de acceso; sin Filament se pasan como parámetros."

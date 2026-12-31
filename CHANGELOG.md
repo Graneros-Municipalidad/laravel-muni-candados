@@ -7,6 +7,7 @@ Formato: [Keep a Changelog](https://keepachangelog.com/es/1.1.0/). Versionado se
 ### Seguridad
 
 - `filament/filament` (require-dev) con piso `^5.10` (antes `^5.0`): la suite del paquete se prueba contra la versión corregida de las cuatro advisories del 2026-10-08 (GHSA-6p72-cx74-63f5, GHSA-jpwg-8rw9-v3jj, GHSA-q2ph-j76w-c7qx y GHSA-9g92-9qj5-cqjc). No cambia lo que exige a quien lo instala: Filament sigue siendo opcional.
+- `filament/filament` (require-dev) con piso `^5.12.5` (antes `^5.10`). El piso anterior permitía versiones afectadas por `PKSA-q7p6-368s-19tg`, `PKSA-75ty-vbr6-frrn` y `PKSA-wry4-pzwr-3r84`. `GHSA-vj32-9gpc-86v6` mantiene afectadas las versiones de Actions y Forms 5 anteriores a 5.12.5: las subidas de `ImportAction` y `RichEditor` podían exponer archivos privados y el arreglo es `27a5d005e`, que entra en `v5.12.5` y en ninguna anterior. `composer audit` no informa ese aviso porque Packagist no lo tiene. No cambia lo que exige a quien lo instala: Filament sigue siendo opcional.
 - H-01 `ningunResourceSinAutorizacion`: daba verde con que el modelo tuviera
   una policy, aunque le faltaran métodos, o con que el Resource sobreescribiera
   solo `canViewAny()`. Filament 5 concede toda habilidad cuyo método no está en
@@ -32,6 +33,9 @@ Formato: [Keep a Changelog](https://keepachangelog.com/es/1.1.0/). Versionado se
   `attemptWhen`. Además marcaba en rojo un comentario y no recorría las vistas
   Volt. Ahora lee los argumentos de cada llamada de acceso sobre `Auth` o sobre
   un guard, ignora los comentarios y recorre `resources/views` cuando existe.
+- `egulias/email-validator` entra en el conflicto con `<4.0.7`. En producción llega por `symfony/mailer`, y el rango del aviso (`<=4.0.5`) no dice dónde está el arreglo de verdad: el rechazo del CRLF suelto (`ca66ca0`, #443) y el arreglo del uso cuadrático de CPU con dominios Unicode largos (`e5e9c9f`, #444) solo entran en `4.0.7`. Con la `4.0.6`, que el aviso ya da por buena, la inyección de comandos SMTP y el denial of service siguen vivos.
+- `masterminds/html5` entra en el conflicto con `<2.15.1`. Llega a las aplicaciones por `dompdf/dompdf` (`^2.0`) y por `symfony/html-sanitizer` 7 (`^2.7.2`); la rama 8 de `html-sanitizer` ya no lo pide. `GHSA-c8mh-53w2-xfxq` declara afectadas las versiones `<=2.13.0` y ninguna corregida, pero el tope de profundidad de anidamiento (`33c964328`, `22508b6`) solo existe desde `2.15.1`: `2.13.1`, `2.14.0` y `2.15.0` no lo tienen. El bypass de CDATA se corrige en `2.14.0`.
+- **Qué se rompe al subir:** el conflicto de `masterminds/html5` muerde si `masterminds/html5` está en el `composer.lock` de la aplicación, por `dompdf/dompdf` o por `symfony/html-sanitizer` 7: en ese caso tiene que quedar en 2.15.1 o superior en la misma actualización. `egulias/email-validator` llega con `laravel/framework` y tiene que quedar en 4.0.7 o superior. Hay que nombrar los paquetes en el comando: `composer update muni-graneros/laravel-muni-candados egulias/email-validator masterminds/html5 -W`. Sin nombrarlos, Composer puede dejar instalada la versión anterior de este paquete. `filament/filament` sigue siendo opcional y no cambia lo que exige este paquete a quien lo instala.
 
 ## [0.6.1] - 2026-09-11
 
