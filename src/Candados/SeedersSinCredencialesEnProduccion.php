@@ -7,7 +7,6 @@ namespace Muni\Candados\Candados;
 use Muni\Candados\Candado;
 use PHPUnit\Framework\Assert;
 use Symfony\Component\Finder\Finder;
-use Symfony\Component\Finder\SplFileInfo;
 
 /**
  * Candado de los seeders. Los usuarios de demostración tienen contraseña conocida
@@ -36,6 +35,16 @@ use Symfony\Component\Finder\SplFileInfo;
  * «Mira producción» es `app()->environment(…'production'…)`, `isProduction()`
  * o lo mismo vía `App::`, `$this->app` o `$app`; un `environment()` que no
  * nombra `production` no cuenta.
+ *
+ * Un sistema puede además escanear otras carpetas (`rutasAdicionales`, p. ej.
+ * los seeders de un paquete en `vendor/`) y declarar excepciones: un archivo,
+ * la guarda equivalente que usa y el motivo. La excepción no salta el archivo.
+ * La guarda declarada tiene la polaridad CONTRARIA a `isProduction()` —responde
+ * `true` solo cuando se puede sembrar— y por eso se acepta únicamente en dos
+ * formas, falla cerrado:
+ * - salida temprana: `if (! G()) { return; }` (o `throw`) en el nivel superior
+ *   de la misma función que siembra;
+ * - bloque positivo: `if (G()) { <siembra> }`.
  */
 final class SeedersSinCredencialesEnProduccion extends Candado
 {
@@ -57,13 +66,27 @@ final class SeedersSinCredencialesEnProduccion extends Candado
     private const array MODELOS_DE_USUARIO = ['User', 'Usuario'];
 
     /**
+     * Lo que queda en la copia plana donde se llama a la guarda declarada.
+     */
+    private const string MARCA = "\x01";
+
+    /**
      * Una llamada que pregunta si el entorno es producción.
      */
     private const string MIRA_PRODUCCION = <<<'REGEX'
         /(?:\\?(?:Illuminate\\Support\\Facades\\)?App::|app\(\)\s*->\s*|\$this->app\s*->\s*|\$app\s*->\s*)(?:environment\s*\([^)]*['"]production['"][^)]*\)|isProduction\s*\(\s*\))/
         REGEX;
 
-    public function __construct(private readonly ?string $rutaDeSeeders = null) {}
+    /**
+     * @param  string|null  $rutaDeSeeders  por omisión `database/seeders`
+     * @param  list<string>  $rutasAdicionales  otras carpetas de seeders (p. ej. de un paquete en `vendor/`), relativas al proyecto o absolutas
+     * @param  list<array<string, mixed>>  $excepciones  cada una con `archivo`, `guarda` y `motivo`
+     */
+    public function __construct(
+        private readonly ?string $rutaDeSeeders = null,
+        private readonly array $rutasAdicionales = [],
+        private readonly array $excepciones = [],
+    ) {}
 
     public function registrar(): void
     {
@@ -82,8 +105,8 @@ final class SeedersSinCredencialesEnProduccion extends Candado
     {
         $sinGuardia = [];
 
-        foreach ($this->seeders() as $archivo) {
-            $analisis = $this->analizar($archivo->getContents());
+        foreach ($this->seeders() as ['nombre' => $nombre, 'codigo' => $codigo, 'guarda' => $guarda]) {
+            $analisis = $this->analizar($codigo, $guarda);
 
             // Solo interesan los que crean credenciales.
             if ($analisis === null) {
@@ -91,13 +114,13 @@ final class SeedersSinCredencialesEnProduccion extends Candado
             }
 
             if ($analisis['invertida']) {
-                $sinGuardia[] = $archivo->getFilename().' (guardia invertida)';
+                $sinGuardia[] = $nombre.' (guardia invertida)';
 
                 continue;
             }
 
             if (! $analisis['conGuardia']) {
-                $sinGuardia[] = $archivo->getFilename();
+                $sinGuardia[] = $nombre;
             }
         }
 
@@ -117,14 +140,16 @@ final class SeedersSinCredencialesEnProduccion extends Candado
         // fuera del bloque que lo mira.
         $tardias = [];
 
-        foreach ($this->seeders() as $archivo) {
-            $analisis = $this->analizar($archivo->getContents());
+        foreach ($this->seeders() as ['nombre' => $nombre, 'codigo' => $codigo, 'guarda' => $guarda]) {
+            $analisis = $this->analizar($codigo, $guarda);
 
             if ($analisis === null || ! $analisis['descubierta']) {
                 continue;
             }
 
-            $tardias[] = $archivo->getFilename().': siembra una contraseña antes de mirar el entorno';
+            $tardias[] = $nombre.($analisis['sinDeclarada']
+                ? ': no llama a la guarda declarada'
+                : ': siembra una contraseña antes de mirar el entorno');
         }
 
         // Que ningún seeder siembre credenciales es un estado legítimo —no
@@ -142,9 +167,10 @@ final class SeedersSinCredencialesEnProduccion extends Candado
     /**
      * El análisis de un seeder, o `null` si no siembra credenciales.
      *
-     * @return array{invertida: bool, conGuardia: bool, descubierta: bool}|null
+     * @param  array{clase: string, completa: bool, metodo: string}|null  $guarda  la declarada por una excepción
+     * @return array{invertida: bool, conGuardia: bool, descubierta: bool, sinDeclarada: bool}|null
      */
-    private function analizar(string $original): ?array
+    private function analizar(string $original, ?array $guarda): ?array
     {
         $codigo = $this->sinComentarios($original);
         $siembras = $this->siembras($codigo);
@@ -157,10 +183,28 @@ final class SeedersSinCredencialesEnProduccion extends Candado
         $conGuardia = false;
         $salidas = [];
         $coberturas = [];
+        $juzgados = [];
+
+        if ($guarda !== null) {
+            $declarada = $this->analizarDeclarada($original, $guarda, $siembras);
+
+            if ($declarada === null) {
+                return ['invertida' => false, 'conGuardia' => false, 'descubierta' => true, 'sinDeclarada' => true];
+            }
+
+            ['juzgados' => $juzgados, 'coberturas' => $coberturas, 'invertida' => $invertida] = $declarada;
+            $conGuardia = $this->algunaDentro($siembras, $coberturas);
+        }
 
         preg_match_all('/\bif\s*\(/', $codigo, $ifs, PREG_OFFSET_CAPTURE);
 
         foreach ($ifs[0] as [$texto, $inicio]) {
+            // Los `if` de la guarda declarada ya se juzgaron con sus reglas:
+            // `! isProduction() || ! guarda()` no puede contar como guardia.
+            if (in_array($inicio, $juzgados, true)) {
+                continue;
+            }
+
             $abre = $inicio + strlen($texto) - 1;
             $cierra = $this->cierre($codigo, $abre, '(', ')');
 
@@ -220,7 +264,221 @@ final class SeedersSinCredencialesEnProduccion extends Candado
             }
         }
 
-        return ['invertida' => $invertida, 'conGuardia' => $conGuardia, 'descubierta' => $descubierta];
+        return ['invertida' => $invertida, 'conGuardia' => $conGuardia, 'descubierta' => $descubierta, 'sinDeclarada' => false];
+    }
+
+    /**
+     * Los `if` que miran la guarda declarada, o `null` si el código no la llama.
+     * Lista cerrada de formas: lo que no calza no cubre nada.
+     *
+     * @param  array{clase: string, completa: bool, metodo: string}  $guarda
+     * @param  list<int>  $siembras
+     * @return array{juzgados: list<int>, coberturas: list<array{int, int}>, invertida: bool}|null
+     */
+    private function analizarDeclarada(string $original, array $guarda, array $siembras): ?array
+    {
+        // Sin comentarios NI textos: una guarda escrita en un string no protege.
+        $plano = $this->marcarGuarda($this->blanquear($original, [
+            T_COMMENT, T_DOC_COMMENT, T_CONSTANT_ENCAPSED_STRING, T_ENCAPSED_AND_WHITESPACE, T_INLINE_HTML,
+        ]), $guarda);
+
+        if (! str_contains($plano, self::MARCA)) {
+            return null;
+        }
+
+        $juzgados = [];
+        $coberturas = [];
+        $invertida = false;
+        // Con `goto` se puede saltar la salida o entrar al bloque: nada cubre.
+        $hayGoto = preg_match('/\bgoto\b/i', $plano) === 1;
+
+        preg_match_all('/\bif\s*\(/i', $plano, $ifs, PREG_OFFSET_CAPTURE);
+
+        foreach ($ifs[0] as [$texto, $inicio]) {
+            $abre = $inicio + strlen($texto) - 1;
+            $cierra = $this->cierre($plano, $abre, '(', ')');
+
+            if ($cierra === null) {
+                continue;
+            }
+
+            $condicion = substr($plano, $abre + 1, $cierra - $abre - 1);
+
+            if (! str_contains($condicion, self::MARCA)) {
+                continue;
+            }
+
+            $juzgados[] = $inicio;
+            $cuerpo = $this->cuerpo($plano, $cierra + 1);
+            $conLlaves = str_starts_with(ltrim(substr($plano, $cierra + 1)), '{');
+
+            if (preg_match('/!\s*\x01/', $condicion) === 1) {
+                if ($this->algunaDentro($siembras, [$cuerpo])) {
+                    $invertida = true;
+                } elseif (! $hayGoto && $conLlaves
+                    && preg_match('/^\s*!\s*\x01\s*(?:\|\|.*)?$/s', $condicion) === 1
+                    && preg_match('/&&|\?|\b(?:and|or|xor)\b/i', $condicion) !== 1) {
+                    $cobertura = $this->trasLaSalida($plano, $inicio, $cuerpo);
+
+                    if ($cobertura !== null) {
+                        $coberturas[] = $cobertura;
+                    }
+                }
+
+                continue;
+            }
+
+            if (! $hayGoto && $conLlaves
+                && preg_match('/^\s*\x01\s*(?:&&.*)?$/s', $condicion) === 1
+                && preg_match('/\|\||\?|\b(?:or|xor)\b/i', $condicion) !== 1) {
+                $coberturas[] = $cuerpo;
+            }
+        }
+
+        return ['juzgados' => $juzgados, 'coberturas' => $coberturas, 'invertida' => $invertida];
+    }
+
+    /**
+     * El tramo que protege una salida temprana: desde el fin de su bloque hasta
+     * el fin de su función. `null` si la salida no es segura de que se ejecute
+     * o de que salga.
+     *
+     * @param  array{int, int}  $cuerpo
+     * @return array{int, int}|null
+     */
+    private function trasLaSalida(string $plano, int $inicio, array $cuerpo): ?array
+    {
+        $funcion = $this->funcionQueContiene($plano, $inicio);
+
+        if ($funcion === null) {
+            return null;
+        }
+
+        [$desde, $hasta] = $funcion;
+        $antes = substr($plano, $desde, $inicio - $desde);
+        $previo = substr(rtrim($antes), -1);
+
+        // Sentencia de nivel superior: ni anidada, ni colgando de un `else` o
+        // de un control sin llaves, ni dentro de la sintaxis alternativa.
+        if (substr_count($antes, '{') !== substr_count($antes, '}')
+            || ! in_array($previo, ['', '{', '}', ';'], true)
+            || preg_match('/\bend(?:if|foreach|for|while|switch|declare)\b/i', substr($plano, $desde, $hasta - $desde)) === 1) {
+            return null;
+        }
+
+        $salida = substr($plano, $cuerpo[0], $cuerpo[1] - $cuerpo[0]);
+
+        // El bloque sale siempre: sin control de flujo y terminando en return/throw.
+        if (preg_match('/[{}]|\b(?:if|else|elseif|for|foreach|while|do|switch|goto)\b/i', $salida) === 1
+            || preg_match('/(?:^|;)\s*(?:return|throw)\b[^;]*;\s*$/i', $salida) !== 1) {
+            return null;
+        }
+
+        return [$cuerpo[1] + 1, $hasta];
+    }
+
+    /**
+     * El cuerpo de la función (o closure) más interna que contiene la posición.
+     *
+     * @return array{int, int}|null
+     */
+    private function funcionQueContiene(string $codigo, int $posicion): ?array
+    {
+        preg_match_all('/(?<![>:$\w])function\b\s*&?\s*(?:[A-Za-z_\x80-\xff][\w\x80-\xff]*\s*)?\(/i', $codigo, $declaraciones, PREG_OFFSET_CAPTURE);
+
+        $interna = null;
+
+        foreach ($declaraciones[0] as [$texto, $inicio]) {
+            $rango = $this->cuerpoTrasParametros($codigo, $inicio + strlen($texto) - 1);
+
+            if ($rango !== null && $posicion >= $rango[0] && $posicion < $rango[1]
+                && ($interna === null || $rango[0] > $interna[0])) {
+                $interna = $rango;
+            }
+        }
+
+        return $interna;
+    }
+
+    /**
+     * Reemplaza cada llamada a la guarda declarada por una marca del mismo
+     * largo, resolviendo el nombre de la clase como lo hace PHP.
+     *
+     * @param  array{clase: string, completa: bool, metodo: string}  $guarda
+     */
+    private function marcarGuarda(string $plano, array $guarda): string
+    {
+        $cabecera = preg_split('/\b(?:class|trait|enum|interface)\s+[A-Za-z_]/i', $plano, 2)[0] ?? '';
+        $espacio = preg_match('/\bnamespace\s+([^;{\s]+)\s*[;{]/i', $cabecera, $hallado) === 1
+            ? strtolower($hallado[1]).'\\'
+            : '';
+        $importados = $this->importados($cabecera);
+        $segmento = '[A-Za-z_\x80-\xff][\w\x80-\xff]*';
+        $patron = '/(?<![\w\x80-\xff\\\\$>:])((?:namespace\\\\|\\\\)?(?:'.$segmento.'\\\\)*'.$segmento.')\s*::\s*'.preg_quote($guarda['metodo'], '/').'\s*\(\s*\)/i';
+
+        return (string) preg_replace_callback($patron, function (array $llamada) use ($guarda, $espacio, $importados): string {
+            $nombre = strtolower($llamada[1]);
+
+            if (str_starts_with($nombre, '\\')) {
+                $nombre = substr($nombre, 1);
+            } elseif (str_starts_with($nombre, 'namespace\\')) {
+                $nombre = $espacio.substr($nombre, strlen('namespace\\'));
+            } else {
+                [$primero, $resto] = array_pad(explode('\\', $nombre, 2), 2, null);
+                $nombre = isset($importados[$primero])
+                    ? $importados[$primero].($resto === null ? '' : '\\'.$resto)
+                    : $espacio.$nombre;
+            }
+
+            $coincide = $guarda['completa']
+                ? $nombre === $guarda['clase']
+                : $this->ultimoSegmento($nombre) === $guarda['clase'];
+
+            return $coincide ? str_pad(self::MARCA, strlen($llamada[0])) : $llamada[0];
+        }, $plano);
+    }
+
+    /**
+     * Los `use` de la cabecera: alias (en minúsculas) => nombre completo.
+     *
+     * @return array<string, string>
+     */
+    private function importados(string $cabecera): array
+    {
+        preg_match_all('/\buse\s+([^;]+);/i', $cabecera, $usos);
+
+        $importados = [];
+
+        foreach ($usos[1] as $uso) {
+            if (preg_match('/^(?:function|const)\s/i', $uso) === 1) {
+                continue;
+            }
+
+            $prefijo = '';
+
+            if (preg_match('/^([^{]*)\{(.*)\}\s*$/s', $uso, $grupo) === 1) {
+                [, $prefijo, $uso] = $grupo;
+            }
+
+            foreach (explode(',', $uso) as $elemento) {
+                $partes = preg_split('/\s+as\s+/i', trim($elemento)) ?: [''];
+                $nombre = strtolower(ltrim(trim($prefijo).$partes[0], '\\'));
+                $alias = strtolower($partes[1] ?? $this->ultimoSegmento($nombre));
+
+                if ($alias !== '') {
+                    $importados[$alias] = $nombre;
+                }
+            }
+        }
+
+        return $importados;
+    }
+
+    private function ultimoSegmento(string $nombre): string
+    {
+        $segmentos = explode('\\', $nombre);
+
+        return end($segmentos);
     }
 
     /**
@@ -228,6 +486,14 @@ final class SeedersSinCredencialesEnProduccion extends Candado
      * desplazamientos siguen comparables con el original.
      */
     private function sinComentarios(string $codigo): string
+    {
+        return $this->blanquear($codigo, [T_COMMENT, T_DOC_COMMENT]);
+    }
+
+    /**
+     * @param  list<int>  $tipos
+     */
+    private function blanquear(string $codigo, array $tipos): string
     {
         $limpio = '';
 
@@ -238,7 +504,7 @@ final class SeedersSinCredencialesEnProduccion extends Candado
                 continue;
             }
 
-            $limpio .= in_array($token[0], [T_COMMENT, T_DOC_COMMENT], true)
+            $limpio .= in_array($token[0], $tipos, true)
                 ? str_repeat(' ', strlen($token[1]))
                 : $token[1];
         }
@@ -320,7 +586,17 @@ final class SeedersSinCredencialesEnProduccion extends Candado
             return null;
         }
 
-        $parametros = $this->cierre($codigo, $declaracion[0][1] + strlen($declaracion[0][0]) - 1, '(', ')');
+        return $this->cuerpoTrasParametros($codigo, $declaracion[0][1] + strlen($declaracion[0][0]) - 1);
+    }
+
+    /**
+     * El cuerpo de la función cuyos parámetros abren en `$abre`, si lo tiene.
+     *
+     * @return array{int, int}|null
+     */
+    private function cuerpoTrasParametros(string $codigo, int $abre): ?array
+    {
+        $parametros = $this->cierre($codigo, $abre, '(', ')');
 
         if ($parametros === null) {
             return null;
@@ -373,22 +649,122 @@ final class SeedersSinCredencialesEnProduccion extends Candado
     }
 
     /**
-     * @return list<SplFileInfo>
+     * Los seeders de la carpeta principal y de las adicionales, cada uno una
+     * sola vez, con la guarda que su excepción declare.
+     *
+     * @return list<array{nombre: string, codigo: string, guarda: array{clase: string, completa: bool, metodo: string}|null}>
      */
     private function seeders(): array
     {
-        $ruta = $this->rutaDeSeeders ?? $this->ruta('database/seeders');
+        $excepciones = $this->excepciones();
+        $carpetas = [[$this->rutaDeSeeders ?? $this->ruta('database/seeders'), null]];
 
-        if (! is_dir($ruta)) {
-            Assert::fail("no existe el directorio de seeders «{$ruta}»");
+        foreach ($this->rutasAdicionales as $adicional) {
+            $carpetas[] = [$this->absoluta($adicional), rtrim($adicional, '/')];
         }
 
-        $archivos = [];
+        $seeders = [];
+        $vistos = [];
 
-        foreach (Finder::create()->files()->in($ruta)->name('*.php')->sortByName() as $archivo) {
-            $archivos[] = $archivo;
+        foreach ($carpetas as [$ruta, $declarada]) {
+            if (! is_dir($ruta)) {
+                Assert::fail("no existe el directorio de seeders «{$ruta}»");
+            }
+
+            foreach (Finder::create()->files()->in($ruta)->name('*.php')->sortByName() as $archivo) {
+                $real = (string) $archivo->getRealPath();
+
+                if (isset($vistos[$real])) {
+                    continue;
+                }
+
+                $vistos[$real] = true;
+                $seeders[] = [
+                    'nombre' => $declarada === null ? $archivo->getFilename() : $declarada.'/'.$archivo->getRelativePathname(),
+                    'codigo' => $archivo->getContents(),
+                    'guarda' => $excepciones[$real]['guarda'] ?? null,
+                ];
+            }
         }
 
-        return $archivos;
+        // Una excepción que ya no aplica se borra: si no, la lista se pudre.
+        foreach ($excepciones as $real => $excepcion) {
+            if (! isset($vistos[$real])) {
+                Assert::fail("excepción obsoleta: {$excepcion['archivo']} (no está entre los seeders escaneados)");
+            }
+        }
+
+        return $seeders;
+    }
+
+    /**
+     * Las excepciones declaradas, validadas, por ruta real.
+     *
+     * @return array<string, array{archivo: string, guarda: array{clase: string, completa: bool, metodo: string}}>
+     */
+    private function excepciones(): array
+    {
+        $validas = [];
+
+        foreach ($this->excepciones as $excepcion) {
+            $archivo = $excepcion['archivo'] ?? null;
+
+            if (! is_string($archivo) || $archivo === '') {
+                Assert::fail('excepción sin archivo');
+            }
+
+            $guarda = $this->guarda($excepcion['guarda'] ?? null);
+
+            if ($guarda === null) {
+                Assert::fail("excepción con guarda inválida (se espera «Clase::metodo()»): {$archivo}");
+            }
+
+            $motivo = $excepcion['motivo'] ?? null;
+
+            if (! is_string($motivo) || mb_strlen(trim($motivo)) < 20) {
+                Assert::fail("excepción sin motivo suficiente (mínimo 20 caracteres): {$archivo}");
+            }
+
+            $real = realpath($this->absoluta($archivo));
+
+            if ($real === false || ! is_file($real)) {
+                Assert::fail("excepción obsoleta: {$archivo}");
+            }
+
+            if (isset($validas[$real])) {
+                Assert::fail("excepción repetida: {$archivo}");
+            }
+
+            $validas[$real] = ['archivo' => $archivo, 'guarda' => $guarda];
+        }
+
+        return $validas;
+    }
+
+    /**
+     * @return array{clase: string, completa: bool, metodo: string}|null
+     */
+    private function guarda(mixed $declarada): ?array
+    {
+        if (! is_string($declarada)
+            || preg_match('/^(\\\\?(?:[A-Za-z_]\w*\\\\)*[A-Za-z_]\w*)::([A-Za-z_]\w*)\(\)$/D', $declarada, $partes) !== 1) {
+            return null;
+        }
+
+        $clase = strtolower(ltrim($partes[1], '\\'));
+        $metodo = strtolower($partes[2]);
+
+        // `isProduction()` y `environment()` tienen la polaridad contraria, y
+        // `self`/`static`/`parent` serían un método del propio seeder.
+        if (in_array($clase, ['self', 'static', 'parent'], true) || in_array($metodo, ['isproduction', 'environment'], true)) {
+            return null;
+        }
+
+        return ['clase' => $clase, 'completa' => str_contains($partes[1], '\\'), 'metodo' => $metodo];
+    }
+
+    private function absoluta(string $ruta): string
+    {
+        return str_starts_with($ruta, '/') ? $ruta : $this->ruta($ruta);
     }
 }

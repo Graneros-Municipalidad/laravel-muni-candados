@@ -167,11 +167,59 @@ Los candados que solo miran archivos (`imagenDeProduccion`,
 `guardaDeCredencialesDePlantilla`, `higieneDeLaEtapaDeAssets`) también se
 pueden registrar desde `tests/Unit`, sin arrancar Laravel, pasándoles las rutas.
 
+### Excepciones declaradas en los seeders
+
+Un seeder de un paquete vive en `vendor/`, que por omisión no se escanea, y puede
+decidir con su propia guarda en vez de `isProduction()`:
+
+```php
+use Muni\Candados\Candados;
+
+Candados::seedersSinCredencialesEnProduccion(
+    rutasAdicionales: ['vendor/muni-graneros/laravel-muni-demo/database/seeders'],
+    excepciones: [[
+        'archivo' => 'vendor/muni-graneros/laravel-muni-demo/database/seeders/DemoSeeder.php',
+        'guarda' => 'Muni\Demo\EntornoDeDemo::permiteCredencialesConocidas()',
+        'motivo' => 'Cuentas efímeras de la demo; la guarda es falsa en producción.',
+    ]],
+);
+```
+
+La excepción **no salta el archivo**: solo acepta esa guarda. El candado falla si
+el `archivo` no existe o no está entre los escaneados (excepción obsoleta), si se
+repite, si el `motivo` tiene menos de 20 caracteres o si el archivo siembra sin
+llamar a la guarda. Conviene declararla con namespace: así una clase del mismo
+nombre importada de otro lado no sirve.
+
+**Ojo con la polaridad.** `isProduction()` es `true` en producción; la guarda
+declarada es `true` solo cuando **se puede** sembrar. Se acepta únicamente en dos
+formas, con llaves:
+
+- **salida temprana**: `if (! Guarda()) { return; }` (o `throw`, o `! Guarda() || …`),
+  en el nivel superior de la misma función que siembra;
+- **bloque positivo**: `if (Guarda()) { <siembra> }` (o `Guarda() && …`).
+
+Límites, todos a propósito (ante la duda, falla):
+
+- cada método que siembre lleva su propia guarda: no se siguen las llamadas
+  `$this->metodo()` ni cubre lo que está en otra función;
+- el bloque de la salida no lleva llaves adentro, así que no sirve interpolar
+  `{$variable}` ni ramificar; su última sentencia es `return` o `throw`;
+- no vale con `goto` en el archivo ni con la sintaxis alternativa (`endif`…) en la función;
+- `if (! app()->isProduction() || <algo sin la guarda>)` se sigue juzgando como
+  siempre.
+
+**Junto a `todos()`.** `todos()` ya registra este candado, así que llamarlo otra
+vez en el mismo archivo lanza `TestAlreadyExist`. Con solo `rutasAdicionales`,
+la llamada va en otro archivo de `tests/Feature`. Con excepciones sobre
+`database/seeders`, se reemplaza `todos()` por los candados uno a uno: si no,
+`todos()` sigue analizando ese archivo sin la excepción.
+
 ## Qué vigila cada candado, y por qué
 
 | Candado | Regla | Por qué existe |
 |---|---|---|
-| `seedersSinCredencialesEnProduccion` | Ningún seeder llama a `Hash::make()` sin preguntar antes por el entorno (`environment('production')` o `isProduction()`), y la pregunta va **antes** de la primera contraseña. | Los usuarios de demostración tienen contraseña conocida y uno es super administrador: en producción son una puerta abierta. Y como se siembran con `updateOrCreate`, borrarlos a mano no alcanza — vuelven en la corrida siguiente. |
+| `seedersSinCredencialesEnProduccion` | Ningún seeder llama a `Hash::make()` sin preguntar antes por el entorno (`environment('production')`, `isProduction()` o la guarda de una [excepción declarada](#excepciones-declaradas-en-los-seeders)), y la pregunta va **antes** de la primera contraseña. | Los usuarios de demostración tienen contraseña conocida y uno es super administrador: en producción son una puerta abierta. Y como se siembran con `updateOrCreate`, borrarlos a mano no alcanza — vuelven en la corrida siguiente. |
 | `imagenDeProduccion` | El `FROM` de FrankenPHP lleva versión completa; hay un `HEALTHCHECK` propio, en forma shell, contra `/up` y no contra `:2019`; `curl` está en el `apk add`. | Una etiqueta flotante hace que dos builds del mismo commit den imágenes distintas. El chequeo heredado de la base mira la API admin de Caddy, que responde 200 con Octane caído: el contenedor se declaraba sano con la aplicación muerta. En forma exec no hay shell y el `\|\| exit 1` no decide nada. |
 | `erroresNoSalenDelPais` | La clase que decide el destino de las trazas rechaza `sentry.io` (por sufijo de host, no `str_contains`), acepta el GlitchTip municipal, no da por bueno un DSN ilegible, y `bootstrap/app.php` la consulta de verdad. | Una traza lleva ruta, consulta y a veces el cuerpo del request: datos de un vecino. Mandarla a sentry.io es una transferencia internacional de datos personales que la Ley 21.719 no permite sin base de licitud. El enganche con `class_exists` a secas era incondicional. |
 | `proxiesDeConfianza` | `TrustProxies` no tiene comodín; la lista sale de la configuración; se declara **una** vez, en el `AppServiceProvider` y no en el bootstrap; y una `X-Forwarded-For` falsa no cambia la IP que ve la aplicación. | Con «*» cualquiera declara la dirección que quiera y evade lo que se cuente por IP (intentos de acceso, límites). El bootstrap corre antes de que la configuración esté cargada: una lista ahí es código muerto que dice otra cosa. |
